@@ -1,0 +1,16 @@
+# The MCP server's own venv (backend/mcp_server/venv), kept apart from
+# backend/venv so the SDK's dependencies (starlette, uvicorn, httpx2, newer
+# anyio/idna/typing_extensions) never move a package under the live site.
+#
+#   uv venv --seed --python /usr/bin/python3.13 backend/mcp_server/venv
+#   backend/mcp_server/venv/bin/pip install -r backend/mcp_server/requirements.txt
+mcp==2.3.0
+uvicorn==0.54.0
+httpx2==2.13.1
+
+# backend.services.api_keys, for the key check
+psycopg2-binary==2.9.11
+python-dotenv==1.2.2
+
+# tests only
+pytest

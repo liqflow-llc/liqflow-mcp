@@ -1,0 +1,15 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "app.liqflow/liqflow",
+  "title": "LiqFlow",
+  "description": "Hyperliquid liquidation levels, whale positions, liquidations, cohorts and funding. Free.",
+  "version": "1.1.1",
+  "websiteUrl": "https://liqflow.app/docs#mcp",
+  "repository": {"url": "https://github.com/liqflow-llc/liqflow-mcp", "source": "github"},
+  "icons": [
+    {"src": "https://liqflow.app/mcp-icon.png", "mimeType": "image/png", "sizes": ["512x512"]}
+  ],
+  "remotes": [
+    {"type": "streamable-http", "url": "https://liqflow.app/mcp"}
+  ]
+}
