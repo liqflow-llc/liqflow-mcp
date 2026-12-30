@@ -12,5 +12,8 @@ httpx2==2.13.1
 psycopg2-binary==2.9.11
 python-dotenv==1.2.2
 
+# backend.services.chart_render, for chart PNG tools
+matplotlib>=3.10
+
 # tests only
 pytest

@@ -2,71 +2,99 @@
 
 Source of the hosted MCP server at **`https://liqflow.app/mcp`**: Hyperliquid
 liquidation levels, whale positions, stop orders, liquidation fills, trader
-cohorts and cross-exchange funding, as 15 read-only tools an AI assistant can
-call. The data is read from [LiqFlow](https://liqflow.app)'s own Hyperliquid
-node.
+cohorts, cross-exchange funding, charts and email alerts, as 38 tools an AI
+assistant can call. The data is read from [LiqFlow](https://liqflow.app)'s own
+Hyperliquid node.
 
-It is free and needs no key or sign-in.
+**It needs a LiqFlow API key**, the same key as the LiqFlow API. Free keys
+(25,000 calls a month) are at <https://liqflow.app/developers>; tool calls
+count against the key's plan like any API call. Without a key you can still
+connect and list the tools, but every tool call answers with these setup steps.
 
 ## Use it
 
 You don't need to run anything from this repository. Point your MCP client at
-the hosted server:
+the hosted server (Streamable HTTP) and send your key as a header:
 
 ```
-https://liqflow.app/mcp
+URL:     https://liqflow.app/mcp
+Header:  Authorization: Bearer lqf_YOUR_KEY      (or X-API-Key: lqf_YOUR_KEY)
 ```
 
-It speaks Streamable HTTP. For example, in Claude Code:
+Claude Code:
 
 ```bash
-claude mcp add --transport http liqflow https://liqflow.app/mcp
+claude mcp add --scope user --transport http liqflow https://liqflow.app/mcp \
+  --header "Authorization: Bearer lqf_YOUR_KEY"
 ```
 
-Setup for Claude, ChatGPT, Cursor and other clients is at
-<https://liqflow.app/docs#mcp>. The server is listed in the official MCP
-Registry as `app.liqflow/liqflow`.
+Cursor, Windsurf, VS Code and other editors (`mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "liqflow": {
+      "url": "https://liqflow.app/mcp",
+      "headers": { "Authorization": "Bearer lqf_YOUR_KEY" }
+    }
+  }
+}
+```
+
+Codex (`~/.codex/config.toml`, with `LIQFLOW_API_KEY` exported):
+
+```toml
+[mcp_servers.liqflow]
+url = "https://liqflow.app/mcp"
+bearer_token_env_var = "LIQFLOW_API_KEY"
+```
+
+Apps that only take a URL (ChatGPT developer mode, the Gemini app, Claude
+surfaces without a header option) can use
+`https://liqflow.app/mcp?api_key=lqf_YOUR_KEY` with no authentication. That URL
+contains your key: keep it private, and revoke the key on the developers page
+if it is ever shared.
+
+Setup for every client is at <https://liqflow.app/docs#mcp>. The server is
+listed in the official MCP Registry as `app.liqflow/liqflow`.
 
 ## Tools
 
-| Tool | What it answers |
+| Group | Tools |
 |---|---|
-| `market_overview` | How many perps lean bullish vs bearish on liquidation pressure, and which lean hardest |
-| `list_markets` | Which markets are covered; resolves a name ("solana") to its symbol (SOL) |
-| `open_interest_ranking` | Markets ranked by open interest |
-| `coin_snapshot` | One market right now: price, liquidation-pressure score, exposure each side, nearest cluster |
-| `liquidation_map` | Liquidation prices, stop orders and book depth in price bands around the mark: the "liquidation heatmap" |
-| `funding` | Funding per venue for one market, or the most extreme rates across all |
-| `coin_history` | History of score, funding, depth or volume for one market |
-| `recent_liquidations` | Individual liquidation fills, newest first |
-| `liquidation_totals` | Liquidated USD ranked by market, or per time bucket for one market |
-| `cascades` | Past sharp moves paired with the liquidation exposure that sat in their path |
-| `top_positions` | The largest open positions, with leverage and liquidation price |
-| `wallet` | One wallet: account value, PnL, positions and open orders |
-| `cohort_positioning` | Long/short positioning by account size and by profitability |
-| `cohort_top_coins` | The coins one trader cohort is most long and most short on |
-| `leaderboard` | Wallets ranked by all-time PnL or 30-day volume |
+| Market | `market_overview`, `list_markets`, `open_interest_ranking`, `coin_snapshot`, `volume`, `funding`, `orderbook_depth`, `coin_history` |
+| Liquidation levels | `liquidation_map`, `liquidation_clusters`, `stop_orders` |
+| What happened | `recent_liquidations`, `liquidation_totals`, `cascades`, `events`, `explain_move` |
+| Wallets and traders | `top_positions`, `wallet`, `leaderboard`, `cohort_positioning`, `cohort_bias_history`, `cohort_top_coins` |
+| Hyperliquid and LiqFlow | `hyperliquid_info` (read-only `/info` via LiqFlow's node), `hyperliquid_volume_fees`, `node_status` |
+| Charts | `get_chart` (branded PNG: liquidation heatmap, stops, cohorts, funding, volume, depth, book heatmap, wallet equity/PnL) |
+| Email alerts | `alert_kinds`, `subscribe_alert`, `confirm_alert`, `list_alerts`, `create_alert`, `update_alert`, `check_alert`, `test_alert`, `alert_history`, `update_alert_settings`, `delete_alert`, `unsubscribe_alerts` |
 
-Every tool is annotated read-only, and returns a compact JSON summary with a
-`source` link back to the page or endpoint it came from.
+Data tools are annotated read-only and return a compact JSON summary with a
+`source` link back to the page or endpoint it came from. Alert tools act only
+on the alerts of the email address that owns the API key (or an alert token
+from LiqFlow's alert emails).
 
 ## What is in this repository
 
 | File | |
 |---|---|
 | `backend/mcp_server/server.py` | The tools: their descriptions, arguments, and how each summarises the API response |
-| `backend/mcp_server/upstream.py` | Calls to LiqFlow's two HTTP APIs |
-| `backend/mcp_server/auth.py` | Which API key a request's calls are made with |
+| `backend/mcp_server/upstream.py` | Calls to LiqFlow's HTTP APIs, and the API-key requirement (`require_key`) |
+| `backend/mcp_server/auth.py` | Reads the caller's API key and IP from each request |
+| `backend/mcp_server/alerts_auth.py` | Who owns which email alerts, and the guards on alert tools |
 | `backend/mcp_server/test_mcp_server.py` | Unit tests (no network) |
 | `backend/mcp_server/server.json` | The MCP Registry manifest |
 
 This is a copy of the server's directory from LiqFlow's main codebase, kept
 here so the code behind the hosted server can be read. It is not a standalone
 product: the server reaches its data through LiqFlow's Data and Node APIs on
-the same machine, which are not part of this repository. The public versions
-of those APIs are documented at <https://liqflow.app/docs>.
+the same machine, which are not part of this repository, and two tools
+(`get_chart`, `hyperliquid_volume_fees`) use LiqFlow backend modules that are
+not here either. The public versions of the APIs are documented at
+<https://liqflow.app/docs>.
 
-The tests do run on their own:
+The tests run on their own (the two that need LiqFlow's backend are skipped):
 
 ```bash
 python -m venv venv && venv/bin/pip install -r backend/mcp_server/requirements.txt

@@ -1,19 +1,21 @@
 """
 Which key a request's tool calls go upstream with, and the caller's real IP.
 
-The MCP server is free and open: no sign-in, no key needed. Nobody using it
-through an assistant comes near the free allowance -- the assistant's own
-usage limits bite long before -- so asking people to sign up first only costs
-connections. Calls are made with the server's own key (MCP_ANON_API_KEY,
-api_keys.kind = 'mcp'), which has a quota nobody reaches and the business
-tier's per-IP rate limit: users of one assistant all arrive from that
-company's servers, so they share an IP.
+Every tool call needs a LiqFlow API key -- the same key as the APIs, sent the
+way the APIs take it (`Authorization: Bearer`, `X-API-Key` or `?api_key=`).
+The calls go upstream on that key, so MCP use counts against the owner's plan
+quota and rate limit exactly like their scripts do (Philip, 2026-12-31: the
+open server had become a free, unmetered API for scripts -- 99.7% of its
+December calls -- next to the paid one).
 
-A caller who does send a working key (`Authorization: Bearer`, `X-API-Key`
-or `?api_key=`, as the APIs take it) is served on it instead, so their usage
-shows against their own key. A key that does not work is ignored, never
-refused: an old token from the OAuth sign-in this server used to have must
-not lock anyone out.
+The handshake and tools/list stay open, so a connector can be added and
+directories can read the tool list. A tool call without a working key gets a
+tool error (require_key) saying where to get a free key and how to add it,
+which the assistant shows the user, rather than an HTTP 401 that apps would
+answer with an OAuth sign-in this server does not have.
+
+The server's own key (MCP_ANON_API_KEY, api_keys.kind = 'mcp') is no longer
+lent to callers; LiqFlow's own clients (the X bot) send it explicitly.
 
 GET /mcp is answered here with 405 (see below).
 """
@@ -26,17 +28,17 @@ from urllib.parse import parse_qs
 import anyio
 from dotenv import load_dotenv
 
-from backend.mcp_server.upstream import Caller, current_caller
+from backend.mcp_server.upstream import Caller, current_caller, require_key  # noqa: F401
 
-# The server key lives in the backend's env file (ENV_FILE, set by pm2), which
-# nothing else here has loaded yet at import time.
+# The backend's env file (ENV_FILE, set by pm2): the alert and DB settings
+# that nothing else here has loaded yet at import time.
 load_dotenv(os.getenv('ENV_FILE'))
 
 logger = logging.getLogger(__name__)
 
 DOCS_URL = 'https://liqflow.app/docs#mcp'
 MCP_PATHS = ('/mcp', '/mcp/')
-ANON_KEY = os.getenv('MCP_ANON_API_KEY', '')
+
 
 _CACHE_TTL_S = 60
 _cache: dict = {}
@@ -57,6 +59,14 @@ def present_key(scope, headers: dict) -> str:
     return (qs.get('api_key') or [''])[0].strip()
 
 
+def present_alert_token(scope, headers: dict) -> str:
+    """An alert manage token passed in `X-Alert-Token` or `?alert_token=`."""
+    if headers.get('x-alert-token'):
+        return headers['x-alert-token'].strip()
+    qs = parse_qs(scope.get('query_string', b'').decode('latin-1'))
+    return (qs.get('alert_token') or [''])[0].strip()
+
+
 def client_ip(scope, headers: dict) -> str:
     """Cloudflare's header first (nginx passes it through), then nginx's own,
     then the socket -- the order backend/services/analytics.client_ip uses."""
@@ -69,31 +79,69 @@ def client_ip(scope, headers: dict) -> str:
     return client[0] if client else '0.0.0.0'
 
 
-def _verify(raw: str) -> bool:
-    """True if `raw` is a working key. A key store that cannot be asked counts
-    as working (fail open, as both API guards do): the key goes upstream and
-    is checked and counted there."""
+def _verify(raw: str):
+    """Look up `raw` in `api_keys`.
+
+    Returns:
+      - `{'valid': True, 'owner_email': ..., 'owner_email_canonical': ...}` for
+        a live key (`owner_email` is set ONLY when `kind == 'key'`, never for
+        the server's anonymous `kind == 'mcp'` key).
+      - `{'valid': False, 'owner_email': None, 'owner_email_canonical': None}`
+        for an unknown or revoked key.
+      - On database errors, fails OPEN for data-API key forwarding (`valid=True`)
+        and fails CLOSED for alert ownership (`owner_email=None`).
+    """
+    from backend.config.database import get_db_cursor
     from backend.services import api_keys
     try:
-        return api_keys.verify(raw) is not None
-    except api_keys.Unavailable:
-        return True
+        with get_db_cursor() as cur:
+            cur.execute("""
+                SELECT kind, email, email_canonical
+                FROM api_keys
+                WHERE key_hash = %s AND revoked_at IS NULL
+            """, (api_keys._hash(raw),))
+            row = cur.fetchone()
+    except Exception as e:
+        logger.warning(f'api key lookup failed: {e}')
+        return {'valid': True, 'owner_email': None, 'owner_email_canonical': None}
+    if not row:
+        return {'valid': False, 'owner_email': None, 'owner_email_canonical': None}
+    kind, email, canonical = row
+    if kind == 'key' and email:
+        norm = email.strip().lower()
+        return {'valid': True, 'owner_email': norm, 'owner_email_canonical': (canonical or norm).strip().lower()}
+    return {'valid': True, 'owner_email': None, 'owner_email_canonical': None}
 
 
-async def key_for(token: str) -> str:
-    """The caller's key if it works, else the server's own."""
-    if not token.startswith('lqf_'):
-        return ANON_KEY
+def _normalise_verify_result(res) -> dict:
+    """Support both dict returns and boolean mocks from unit tests."""
+    if isinstance(res, dict):
+        return {
+            'valid': bool(res.get('valid')),
+            'owner_email': res.get('owner_email'),
+            'owner_email_canonical': res.get('owner_email_canonical'),
+        }
+    return {'valid': bool(res), 'owner_email': None, 'owner_email_canonical': None}
+
+
+async def resolve_key(token: str) -> tuple[str | None, str | None, str | None]:
+    """Return `(upstream_key, owner_email, owner_email_canonical)`; the key is
+    None when `token` is missing or does not work."""
+    if not token or not token.startswith('lqf_'):
+        return None, None, None
     now = time.monotonic()
     hit = _cache.get(token)
     if hit and now - hit[0] < _CACHE_TTL_S:
-        ok = hit[1]
+        info = hit[1]
     else:
-        ok = await anyio.to_thread.run_sync(_verify, token)
+        raw_res = await anyio.to_thread.run_sync(_verify, token)
+        info = _normalise_verify_result(raw_res)
         if len(_cache) > 5000:
             _cache.clear()
-        _cache[token] = (now, ok)
-    return token if ok else ANON_KEY
+        _cache[token] = (now, info)
+    if info['valid']:
+        return token, info['owner_email'], info['owner_email_canonical']
+    return None, None, None
 
 
 async def _send_json(send, status: int, body: dict, extra=()) -> None:
@@ -122,9 +170,15 @@ class KeyMiddleware:
             return await _send_json(send, 405, {'error': f'POST JSON-RPC to this URL. Setup: {DOCS_URL}'},
                                     extra=[(b'allow', b'POST')])
         token = present_key(scope, headers)
-        caller = Caller(key=await key_for(token) if token else ANON_KEY,
+        alert_token = present_alert_token(scope, headers) or None
+        key, owner_email, owner_email_canonical = await resolve_key(token) if token else (None, None, None)
+        caller = Caller(key=key,
+                        key_problem=None if key else ('invalid' if token else 'missing'),
                         ip=client_ip(scope, headers),
-                        user_agent=headers.get('user-agent', 'unknown'))
+                        user_agent=headers.get('user-agent', 'unknown'),
+                        owner_email=owner_email,
+                        owner_email_canonical=owner_email_canonical,
+                        alert_token=alert_token)
         reset = current_caller.set(caller)
         try:
             await self.app(scope, receive, send)
